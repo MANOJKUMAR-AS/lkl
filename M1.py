@@ -1,65 +1,246 @@
+
+import json
 import math
 
-def cover_rectangle_with_flat_top_hexagons(rect, s):
 
-    rx, ry, rw, rh = rect
-    rx_max, ry_max = rx + rw, ry + rh
+def create_hexagon(cx, cy, side):
+    """Return six vertices of a flat-top hexagon."""
 
-    dx = 1.5 * s
-    dy = math.sqrt(3) * s
+    vertices = []
 
-    centers = []
-    col = 0
-    while True:
-        cx = rx + col * dx
-        if cx - s > rx_max:
-            break
-        y_start = ry + (0.5 * dy if col % 2 == 1 else 0.0)
-        if col % 2 == 1:
-            y_start -= dy
+    for i in range(6):
+        angle = math.radians(60 * i)
 
-        row = 0
-        while True:
-            cy = y_start + row * dy
-            if cy - dy / 2 > ry_max:
-                break
+        x = cx + side * math.cos(angle)
+        y = cy + side * math.sin(angle)
 
-            if hex_intersects_rect(cx, cy, s, rx, ry, rx_max, ry_max):
-                centers.append((cx, cy))
-            row += 1
-        col += 1
+        vertices.append((x, y))
 
-    return centers
+    return vertices
 
 
-def hex_intersects_rect(cx, cy, s, rx_min, ry_min, rx_max, ry_max):
- 
-    half_h = (math.sqrt(3) / 2) * s
-    if (
-        cx + s < rx_min
-        or cx - s > rx_max
-        or cy + half_h < ry_min
-        or cy - half_h > ry_max
-    ):
-        return False
+# ==========================================
+# 2. HONEYCOMB GRID
+# ==========================================
+
+def generate_honeycomb(xmin, ymin, xmax, ymax, side):
+
+    dx = 1.5 * side
+    dy = math.sqrt(3) * side
+
+    centres = []
+
+    cols = math.ceil((xmax - xmin) / dx) + 3
+    rows = math.ceil((ymax - ymin) / dy) + 3
+
+    for j in range(-2, cols):
+
+        for k in range(-2, rows):
+
+            cx = xmin + j * dx
+
+            cy = ymin + (k + (j % 2) / 2) * dy
+
+            centres.append((cx, cy))
+
+    return centres
 
 
-    if rx_min <= cx <= rx_max and ry_min <= cy <= ry_max:
-        return True
+# ==========================================
+# 3. POLYGON CLIPPING
+# ==========================================
 
-    closest_x = max(rx_min, min(cx, rx_max))
-    closest_y = max(ry_min, min(cy, ry_max))
-    px = abs(closest_x - cx)
-    py = abs(closest_y - cy)
+def clip_polygon(polygon, axis, bound, keep_greater):
 
-    return (py <= half_h + 1e-9) and (
-        math.sqrt(3) * px + py <= math.sqrt(3) * s + 1e-9
+    if not polygon:
+        return []
+
+    result = []
+
+    def inside(p):
+
+        value = p[axis]
+
+        if keep_greater:
+            return value >= bound - 1e-10
+
+        return value <= bound + 1e-10
+
+    def intersection(p1, p2):
+
+        denominator = p2[axis] - p1[axis]
+
+        if abs(denominator) < 1e-12:
+            return p1
+
+        t = (bound - p1[axis]) / denominator
+
+        return (
+            p1[0] + t * (p2[0] - p1[0]),
+            p1[1] + t * (p2[1] - p1[1])
+        )
+
+    previous = polygon[-1]
+
+    for current in polygon:
+
+        prev_inside = inside(previous)
+        curr_inside = inside(current)
+
+        if curr_inside:
+
+            if not prev_inside:
+                result.append(intersection(previous, current))
+
+            result.append(current)
+
+        elif prev_inside:
+
+            result.append(intersection(previous, current))
+
+        previous = current
+
+    return result
+
+
+def intersection_area(hexagon, rectangle):
+
+    x, y, w, h = rectangle
+
+    polygon = hexagon
+
+    polygon = clip_polygon(polygon, 0, x, True)
+    polygon = clip_polygon(polygon, 0, x + w, False)
+
+    polygon = clip_polygon(polygon, 1, y, True)
+    polygon = clip_polygon(polygon, 1, y + h, False)
+
+    if len(polygon) < 3:
+        return 0.0
+
+    area = 0.0
+
+    for i in range(len(polygon)):
+
+        x1, y1 = polygon[i]
+        x2, y2 = polygon[(i + 1) % len(polygon)]
+
+        area += x1 * y2 - x2 * y1
+
+    return abs(area) / 2
+
+
+# ==========================================
+# 4. SELECT INTERSECTING HEXAGONS
+# ==========================================
+
+def select_hexagons(rectangles, side):
+
+    xmin = min(r[0] for r in rectangles)
+    ymin = min(r[1] for r in rectangles)
+
+    xmax = max(r[0] + r[2] for r in rectangles)
+    ymax = max(r[1] + r[3] for r in rectangles)
+
+    candidates = generate_honeycomb(
+        xmin - 2 * side,
+        ymin - 2 * side,
+        xmax + 2 * side,
+        ymax + 2 * side,
+        side
     )
 
+    selected = set()
 
-rectangle = [29,0,16,20]  
-side_length = 10
-hex_centers = cover_rectangle_with_flat_top_hexagons(rectangle, side_length)
-print(f"Total hexagons used: {len(hex_centers)}")
-for center in hex_centers[:5]:
-    print(f"({center[0]:.2f}, {center[1]:.2f})")
+    for rectangle in rectangles:
+
+        for cx, cy in candidates:
+
+            hexagon = create_hexagon(cx, cy, side)
+
+            area = intersection_area(hexagon, rectangle)
+
+            if area > 1e-10:
+
+                selected.add((cx, cy))
+
+    return sorted(selected)
+
+
+# ==========================================
+# 5. REMOVE REDUNDANT SHOTS
+# ==========================================
+
+def remove_duplicate_shots(shots):
+
+    result = []
+
+    seen = set()
+
+    for cx, cy in shots:
+
+        key = (round(cx, 9), round(cy, 9))
+
+        if key not in seen:
+
+            seen.add(key)
+            result.append([cx, cy])
+
+    return result
+
+
+# ==========================================
+# 6. PROCESS ONE TEST CASE
+# ==========================================
+
+def process_case(case):
+
+    side = float(case["side"])
+
+    if side <= 0:
+        raise ValueError("Side must be positive")
+
+    rectangles = case["care_areas"]
+
+    if not rectangles:
+        raise ValueError("No Care Areas supplied")
+
+    for x, y, w, h in rectangles:
+
+        if w <= 0 or h <= 0:
+            raise ValueError("Invalid rectangle dimensions")
+
+    shots = select_hexagons(rectangles, side)
+
+    return remove_duplicate_shots(shots)
+
+
+# ==========================================
+# 7. MAIN
+# ==========================================
+
+def main():
+
+    with open("input.json", "r") as f:
+        data = json.load(f)
+
+    results = []
+
+    for index, case in enumerate(data):
+
+        shots = process_case(case)
+
+        print("Case:", index + 1)
+        print("Number of shots:", len(shots))
+
+        results.append(shots)
+
+    with open("output.json", "w") as f:
+
+        json.dump(results, f, indent=4)
+
+    print("Output generated successfully!")
+
+
+if __name__ == "__main__":
+    main()
